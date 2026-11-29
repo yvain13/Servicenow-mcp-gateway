@@ -46,4 +46,5 @@ export interface ImpactGraph {
   edges: GraphEdge[];
   layers: GraphLayer[];
   summary: string;
+  counts?: { caused?: number; impacted?: number }; // true totals for change roots, overflow included
 }

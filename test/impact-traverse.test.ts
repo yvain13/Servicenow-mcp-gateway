@@ -302,3 +302,46 @@ describe("changeGraph", () => {
     expect(g.summary.split("\n")[0]).toMatch(/^CHG0030: caused 1 incident · /);
   });
 });
+
+describe("changeGraph counts and batching", () => {
+  const chgRoot = (id: string) => sn.get("change_request", id, { fields: [...COLUMNS.change, "sys_id", "cmdb_ci"], displayValue: "all" });
+
+  it("headline counts caused incidents past the layer cap", async () => {
+    const f = fixture();
+    for (let i = 0; i < 15; i++) incident({ number: `INC09${i}`, short_description: "x", caused_by: f.chg, opened_at: "2026-11-29 09:00:00" });
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS); // 16 caused: INC0101 + 15
+    expect(g.summary.split("\n")[0]).toMatch(/^CHG0030: caused 16 incidents · /);
+    expect(layer(g, 3).overflow).toBeGreaterThan(0);
+    expect(g.summary).toMatch(/Caused incidents: .*, \+\d+ more/);
+  });
+
+  it("headline counts only services, overflow included", async () => {
+    const f = fixture();
+    for (let i = 0; i < 20; i++) {
+      const s = service(`Svc${i}`);
+      rel(f.srv1, s);
+    }
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    const head = g.summary.split("\n")[0];
+    const total = Number(/· (\d+) services impacted/.exec(head)![1]);
+    const detail = g.summary.split("\n").find((l) => l.startsWith("Impacted services: "))!;
+    const shown = detail.replace(/, \+\d+ more$/, "").split(": ")[1]!.split(", ").length;
+    const more = Number(/\+(\d+) more$/.exec(detail)?.[1] ?? 0);
+    expect(shown + more).toBe(total);
+    expect(total).toBeGreaterThan(15);
+  });
+
+  it("problems are read in one request", async () => {
+    const f = fixture();
+    const p1 = fake.insert("problem", { number: "PRB1", short_description: "a" })["sys_id"];
+    const p2 = fake.insert("problem", { number: "PRB2", short_description: "b" })["sys_id"];
+    incident({ number: "INC0301", caused_by: f.chg, problem_id: p1, opened_at: "2026-11-29 09:00:00" });
+    incident({ number: "INC0302", caused_by: f.chg, problem_id: p1, opened_at: "2026-11-29 09:00:00" });
+    incident({ number: "INC0303", rfc: f.chg, problem_id: p2, opened_at: "2026-11-29 09:00:00" });
+    fake.calls = [];
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(fake.calls.filter((c) => c.path.includes("/problem"))).toHaveLength(1);
+    expect(g.edges.filter((e) => e.kind === "problem")).toHaveLength(3);
+    expect(g.nodes.filter((n) => n.type === "problem")).toHaveLength(2);
+  });
+});

@@ -295,54 +295,33 @@ export async function incidentGraph(sn: SNClient, incident: Row, opts: TraverseO
   return { ...draft, summary: summarize(draft) };
 }
 
-// Wave 3 (change): incidents this change caused or was raised to fix, and their problems.
-async function caused(
-  ctx: Ctx,
-  changeId: string,
-  layer: number,
-): Promise<Row[]> {
-  const opts = {
-    fields: [...COLUMNS.incident, "sys_id", "problem_id"],
-    limit: 50,
-    displayValue: "all" as const,
-  };
+// Wave 3 (change): incidents this change caused or was raised to fix, and their problems (one batched read).
+async function caused(ctx: Ctx, changeId: string, layer: number): Promise<{ rows: Row[]; causedCount: number }> {
+  const opts = { fields: [...COLUMNS.incident, "sys_id", "problem_id"], limit: 50, displayValue: "all" as const };
   const out: Row[] = [];
-  const notes: string[] = [];
-  for (const [field, kind] of [
-    ["caused_by", "caused_by"],
-    ["rfc", "remediation"],
-  ] as const) {
-    for (const row of await ctx.sn.list(
-      "incident",
-      `${field}=${changeId}`,
-      opts,
-    )) {
+  const causedIds = new Set<string>();
+  for (const [field, kind] of [["caused_by", "caused_by"], ["rfc", "remediation"]] as const) {
+    for (const row of await ctx.sn.list("incident", `${field}=${changeId}`, opts)) {
       const id = val(row, "sys_id");
+      if (kind === "caused_by") causedIds.add(id);
       taskNode(ctx, "incident", row, layer);
-      ctx.g.addEdge({
-        source: changeId,
-        target: id,
-        kind,
-        ...(kind === "remediation" ? { reason: "raised to fix" } : {}),
-      });
+      ctx.g.addEdge({ source: changeId, target: id, kind, ...(kind === "remediation" ? { reason: "raised to fix" } : {}) });
       if (!out.some((r) => val(r, "sys_id") === id)) out.push(row);
     }
   }
-  for (const inc of out) {
-    const pid = val(inc, "problem_id");
-    if (!pid) continue;
-    const prob = await ctx.sn.get(TABLE.problem, pid, {
-      fields: [...COLUMNS.problem, "sys_id"],
-      displayValue: "all",
-    });
-    if (!prob) {
-      restrict(ctx, layer, "problem_id", notes);
-      continue;
+  const pids = [...new Set(out.map((r) => val(r, "problem_id")).filter(Boolean))];
+  if (pids.length) {
+    const probs = await ctx.sn.list(TABLE.problem, `sys_idIN${pids.join(",")}`, { fields: [...COLUMNS.problem, "sys_id"], limit: 1000, displayValue: "all" });
+    const byId = new Map(probs.map((r) => [val(r, "sys_id"), r]));
+    const notes: string[] = [];
+    for (const pid of pids) {
+      const prob = byId.get(pid);
+      if (!prob) restrict(ctx, layer, "problem_id", notes);
+      else taskNode(ctx, "problem", prob, layer);
     }
-    taskNode(ctx, "problem", prob, layer);
-    ctx.g.addEdge({ source: val(inc, "sys_id"), target: pid, kind: "problem" });
+    for (const inc of out) if (byId.has(val(inc, "problem_id"))) ctx.g.addEdge({ source: val(inc, "sys_id"), target: val(inc, "problem_id"), kind: "problem" });
   }
-  return out;
+  return { rows: out, causedCount: causedIds.size };
 }
 
 // Wave 4 (change): CIs and services of the caused incidents that are not already shown.
@@ -413,8 +392,9 @@ export async function changeGraph(
   const touchedCis = [...ctx.cis];
   const touchedServices = [...ctx.impacted];
   let incidents: Row[] = [];
+  let causedCount = 0;
   await wave(ctx, 3, async () => {
-    incidents = await caused(ctx, rootId, 3);
+    ({ rows: incidents, causedCount } = await caused(ctx, rootId, 3));
   });
   await wave(ctx, 4, () => incidentReach(ctx, incidents, 4));
   await wave(ctx, 5, () =>
@@ -436,6 +416,6 @@ export async function changeGraph(
     atRisk(ctx, [...new Set([...ctx.impacted, ...ctx.exposed, ...ctx.cis])], 6),
   );
 
-  const draft = ctx.g.build("");
+  const draft = { ...ctx.g.build(""), counts: { caused: causedCount, impacted: ctx.impacted.size } };
   return { ...draft, summary: summarize(draft) };
 }
