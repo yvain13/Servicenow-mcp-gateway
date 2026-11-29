@@ -59,3 +59,18 @@ describe("toFields", () => {
     expect(f["number"]).toBe("INC1");
   });
 });
+
+import { criticalityWeight, riskScore, textMatches } from "../src/handlers/impact/similar.js";
+
+describe("similar-incident matching and risk score", () => {
+  it("matches texts sharing at least two keywords", () => {
+    expect(textMatches("Email server down in London", "London email outage")).toBe(true);
+    expect(textMatches("Email server down in London", "Printer jam")).toBe(false);
+  });
+
+  it("weights criticality and scores risk", () => {
+    expect(criticalityWeight("1 - most critical")).toBe(4);
+    expect(criticalityWeight("")).toBe(0);
+    expect(riskScore(2, "2 - somewhat critical")).toBe(5);
+  });
+});
