@@ -2,6 +2,7 @@ import { changeHandlers } from "./change.js";
 import { approvalHandlers } from "./approvals.js";
 import { kitHandlers } from "./kit.js";
 import { catalogHandlers } from "./catalog.js";
+import { impactHandlers } from "./impact.js";
 import type { HandlerDef, HandlerRegistry } from "./types.js";
 
 export * from "./types.js";
@@ -12,6 +13,7 @@ export const handlers: HandlerRegistry = {
   ...approvalHandlers,
   ...kitHandlers,
   ...catalogHandlers,
+  ...impactHandlers,
 };
 
 export function getHandler(name: string | undefined): HandlerDef | undefined {

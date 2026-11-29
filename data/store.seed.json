@@ -871,7 +871,7 @@
         },
         {
           "name": "list_business_rules",
-          "description": "List Business Rules. Filter with sysparm_query, e.g. 'collection=incident' for rules on the incident table, 'nameLIKEvalidate' to search by name, or combine with ^ ('collection=incident^nameLIKEvalidate'). This tool returns a lightweight summary \u2014 pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_business_rule for the full record including script.",
+          "description": "List Business Rules. Filter with sysparm_query, e.g. 'collection=incident' for rules on the incident table, 'nameLIKEvalidate' to search by name, or combine with ^ ('collection=incident^nameLIKEvalidate'). This tool returns a lightweight summary — pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_business_rule for the full record including script.",
           "method": "GET",
           "endpoint": "/api/now/table/sys_script",
           "apiType": "table",
@@ -1042,7 +1042,7 @@
       "tools": [
         {
           "name": "create_script_include",
-          "description": "Create a Script Include \u2014 reusable server-side JavaScript. 'api_name' defaults to 'global.<name>'. 'access' is 'package_private' or 'public'. Set 'client_callable' to 'true' to expose it via GlideAjax.",
+          "description": "Create a Script Include — reusable server-side JavaScript. 'api_name' defaults to 'global.<name>'. 'access' is 'package_private' or 'public'. Set 'client_callable' to 'true' to expose it via GlideAjax.",
           "method": "POST",
           "endpoint": "/api/now/table/sys_script_include",
           "apiType": "table",
@@ -1101,7 +1101,7 @@
         },
         {
           "name": "list_script_includes",
-          "description": "List Script Includes. Filter with sysparm_query, e.g. 'nameLIKEMyHelper' or 'client_callable=true'. Returns a lightweight summary \u2014 pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_script_include for the full script body.",
+          "description": "List Script Includes. Filter with sysparm_query, e.g. 'nameLIKEMyHelper' or 'client_callable=true'. Returns a lightweight summary — pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_script_include for the full script body.",
           "method": "GET",
           "endpoint": "/api/now/table/sys_script_include",
           "apiType": "table",
@@ -1310,7 +1310,7 @@
         },
         {
           "name": "list_client_scripts",
-          "description": "List Client Scripts. Filter with sysparm_query, e.g. 'table=incident' for scripts on incident, 'nameLIKEvalidate' to match name, or combine with ^ ('table=incident^type=onLoad'). Returns a lightweight summary \u2014 pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_client_script for the full script body.",
+          "description": "List Client Scripts. Filter with sysparm_query, e.g. 'table=incident' for scripts on incident, 'nameLIKEvalidate' to match name, or combine with ^ ('table=incident^type=onLoad'). Returns a lightweight summary — pass sysparm_fields='sys_id,name,description' to keep responses small. Use get_client_script for the full script body.",
           "method": "GET",
           "endpoint": "/api/now/table/sys_script_client",
           "apiType": "table",
@@ -1773,6 +1773,90 @@
         }
       ],
       "addedIn": "0.2.0"
+    },
+    {
+      "name": "impact-graph",
+      "description": "See the impact of an incident or change as a live graph: cause, impacted services, similar incidents and services at risk.",
+      "port": 7840,
+      "id": "5dfdf551-2b73-4101-9e17-90c34041b68b",
+      "appsEnabled": true,
+      "identity": "service",
+      "apps": [
+        {
+          "uri": "ui://impact-graph/impact-graph",
+          "name": "Impact graph",
+          "description": "Live graph of an incident's or change's impact.",
+          "bundle": "apps/impact-graph/dist/index.html"
+        }
+      ],
+      "tools": [
+        {
+          "name": "impact_graph",
+          "description": "Show the impact of an incident or change as a live graph in the chat. Use it whenever the user asks about impact, blast radius, what an incident affects, what caused it, or what a change broke. Traces the cause (change, problem), impacted services, what else the change touches, similar recent incidents, and services at risk through CMDB dependencies (an estimate from relationships, not a prediction model). The text result summarises the same chain.",
+          "method": "POST",
+          "endpoint": "",
+          "apiType": "scripted",
+          "parameters": [
+            {
+              "name": "record",
+              "description": "Incident or change number (INC…/CHG…) or sys_id",
+              "type": "string",
+              "required": true,
+              "in": "body"
+            },
+            {
+              "name": "days",
+              "description": "Look-back window for similar incidents, default 30",
+              "type": "number",
+              "required": false,
+              "in": "body"
+            }
+          ],
+          "kind": "handler",
+          "handler": "impact.graph",
+          "id": "8aea7932-6c06-4760-9f0b-c9a9012c09ae",
+          "ui": {
+            "resourceUri": "ui://impact-graph/impact-graph",
+            "visibility": [
+              "model",
+              "app"
+            ]
+          }
+        },
+        {
+          "name": "impact_node_details",
+          "description": "Curated details of a node in the impact graph (incident, change, problem, CI or service).",
+          "method": "POST",
+          "endpoint": "",
+          "apiType": "scripted",
+          "parameters": [
+            {
+              "name": "id",
+              "description": "sys_id of the record",
+              "type": "string",
+              "required": true,
+              "in": "body"
+            },
+            {
+              "name": "type",
+              "description": "incident, change, problem, ci or service",
+              "type": "string",
+              "required": true,
+              "in": "body"
+            }
+          ],
+          "kind": "handler",
+          "handler": "impact.details",
+          "id": "581ef9d2-6dcc-47ef-8260-b00382929738",
+          "ui": {
+            "resourceUri": "ui://impact-graph/impact-graph",
+            "visibility": [
+              "app"
+            ]
+          }
+        }
+      ],
+      "addedIn": "0.3.0"
     }
   ]
 }
