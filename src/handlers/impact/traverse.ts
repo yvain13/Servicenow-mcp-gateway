@@ -185,6 +185,7 @@ export interface SimilarInput {
   category: string;
   text: string;
   since: string;
+  exclude?: Set<string>; // incident ids to skip (already in the graph)
 }
 
 // Other recent incidents sharing the CI, a service, or the category plus similar wording.
@@ -202,6 +203,7 @@ export async function similarIncidents(ctx: Ctx, input: SimilarInput, layer: num
   const svcSet = new Set(input.serviceIds);
   const scored: { row: Row; reasons: string[]; score: number }[] = [];
   for (const row of candidates.values()) {
+    if (input.exclude?.has(val(row, "sys_id"))) continue;
     const reasons: string[] = [];
     let score = 0;
     if (ciSet.has(val(row, "cmdb_ci"))) {
@@ -288,6 +290,151 @@ export async function incidentGraph(sn: SNClient, incident: Row, opts: TraverseO
     ),
   );
   await wave(ctx, 6, () => atRisk(ctx, [...new Set([...ctx.impacted, ...ctx.exposed, ...ctx.cis])], 6));
+
+  const draft = ctx.g.build("");
+  return { ...draft, summary: summarize(draft) };
+}
+
+// Wave 3 (change): incidents this change caused or was raised to fix, and their problems.
+async function caused(
+  ctx: Ctx,
+  changeId: string,
+  layer: number,
+): Promise<Row[]> {
+  const opts = {
+    fields: [...COLUMNS.incident, "sys_id", "problem_id"],
+    limit: 50,
+    displayValue: "all" as const,
+  };
+  const out: Row[] = [];
+  const notes: string[] = [];
+  for (const [field, kind] of [
+    ["caused_by", "caused_by"],
+    ["rfc", "remediation"],
+  ] as const) {
+    for (const row of await ctx.sn.list(
+      "incident",
+      `${field}=${changeId}`,
+      opts,
+    )) {
+      const id = val(row, "sys_id");
+      taskNode(ctx, "incident", row, layer);
+      ctx.g.addEdge({
+        source: changeId,
+        target: id,
+        kind,
+        ...(kind === "remediation" ? { reason: "raised to fix" } : {}),
+      });
+      if (!out.some((r) => val(r, "sys_id") === id)) out.push(row);
+    }
+  }
+  for (const inc of out) {
+    const pid = val(inc, "problem_id");
+    if (!pid) continue;
+    const prob = await ctx.sn.get(TABLE.problem, pid, {
+      fields: [...COLUMNS.problem, "sys_id"],
+      displayValue: "all",
+    });
+    if (!prob) {
+      restrict(ctx, layer, "problem_id", notes);
+      continue;
+    }
+    taskNode(ctx, "problem", prob, layer);
+    ctx.g.addEdge({ source: val(inc, "sys_id"), target: pid, kind: "problem" });
+  }
+  return out;
+}
+
+// Wave 4 (change): CIs and services of the caused incidents that are not already shown.
+async function incidentReach(
+  ctx: Ctx,
+  incidents: Row[],
+  layer: number,
+): Promise<void> {
+  const ids = [
+    ...new Set(
+      incidents
+        .flatMap((r) => [val(r, "cmdb_ci"), val(r, "business_service")])
+        .filter(Boolean),
+    ),
+  ];
+  const found = await fetchCmdb(ctx.sn, ids);
+  const notes: string[] = [];
+  for (const inc of incidents) {
+    const from = val(inc, "sys_id");
+    for (const [field, kind, reason] of [
+      ["cmdb_ci", "affects_ci", undefined],
+      ["business_service", "in_service", "business service"],
+    ] as const) {
+      const id = val(inc, field);
+      if (!id) continue;
+      const entry = found.get(id);
+      if (!entry) {
+        restrict(ctx, layer, field, notes);
+        continue;
+      }
+      if (!ctx.g.has(id)) {
+        const isNewService =
+          entry.type === "service" &&
+          !ctx.impacted.has(id) &&
+          !ctx.exposed.has(id);
+        if (isNewService) ctx.impacted.add(id);
+        cmdbNode(ctx, id, entry, layer, isNewService ? "impacted" : undefined);
+      }
+      ctx.g.addEdge({
+        source: from,
+        target: id,
+        kind,
+        ...(reason ? { reason } : {}),
+      });
+    }
+  }
+}
+
+export async function changeGraph(
+  sn: SNClient,
+  change: Row,
+  opts: TraverseOptions,
+): Promise<ImpactGraph> {
+  const rootId = val(change, "sys_id");
+  const ctx = newCtx(sn, rootId);
+  const names = [
+    "Change",
+    "What it touches",
+    "What it caused",
+    "Incident reach",
+    "Similar incidents",
+    "At risk",
+  ];
+  names.forEach((name, i) => ctx.g.defineLayer(i + 1, name));
+  taskNode(ctx, "change", change, 1);
+
+  await wave(ctx, 2, () => changeReach(ctx, change, 2, "impacted"));
+  const touchedCis = [...ctx.cis];
+  const touchedServices = [...ctx.impacted];
+  let incidents: Row[] = [];
+  await wave(ctx, 3, async () => {
+    incidents = await caused(ctx, rootId, 3);
+  });
+  await wave(ctx, 4, () => incidentReach(ctx, incidents, 4));
+  await wave(ctx, 5, () =>
+    similarIncidents(
+      ctx,
+      {
+        rootId,
+        ciIds: touchedCis,
+        serviceIds: touchedServices,
+        category: "",
+        text: "",
+        since: sinceString(opts.now ?? new Date(), opts.days),
+        exclude: new Set(incidents.map((r) => val(r, "sys_id"))),
+      },
+      5,
+    ),
+  );
+  await wave(ctx, 6, () =>
+    atRisk(ctx, [...new Set([...ctx.impacted, ...ctx.exposed, ...ctx.cis])], 6),
+  );
 
   const draft = ctx.g.build("");
   return { ...draft, summary: summarize(draft) };

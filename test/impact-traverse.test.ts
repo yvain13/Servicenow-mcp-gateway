@@ -4,7 +4,7 @@ import { ctxFor } from "./helpers.js";
 import { SNError } from "../src/sn-client.js";
 import { clearCmdbCache } from "../src/handlers/impact/cmdb.js";
 import { COLUMNS, type Row } from "../src/handlers/impact/columns.js";
-import { incidentGraph } from "../src/handlers/impact/traverse.js";
+import { changeGraph, incidentGraph } from "../src/handlers/impact/traverse.js";
 import { summarize } from "../src/handlers/impact/summary.js";
 import type { ImpactGraph } from "../src/handlers/impact/types.js";
 
@@ -230,5 +230,75 @@ describe("incidentGraph", () => {
     expect(layer(g, 5).status).toBe("ok");
     expect(layer(g, 6).status).toBe("ok");
     expect(summarize(g)).toContain("Errors: Change reach: ServiceNow returned 500: boom");
+  });
+});
+
+describe("changeGraph", () => {
+  const chgRoot = (id: string) =>
+    sn.get("change_request", id, { fields: [...COLUMNS.change, "sys_id", "cmdb_ci"], displayValue: "all" });
+  const changeFixture = () => {
+    const f = fixture();
+    // INC0101 is caused_by the change; add a second caused incident on srv2 / Calendar and a same-CI incident that is only caused by it.
+    const inc2 = incident({
+      number: "INC0102",
+      short_description: "Calendar sync broken",
+      state: "1",
+      state__display: "New",
+      cmdb_ci: f.srv2,
+      business_service: f.calendar,
+      caused_by: f.chg,
+      opened_at: "2026-11-29 11:00:00",
+    });
+    return { ...f, inc2 };
+  };
+
+  it("change root story", async () => {
+    const f = changeFixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(g.layers.map((l) => l.name)).toEqual([
+      "Change", "What it touches", "What it caused", "Incident reach", "Similar incidents", "At risk",
+    ]);
+    expect(inLayer(g, 1).map((n) => n.label)).toEqual(["CHG0030"]);
+    expect(inLayer(g, 2).map((n) => n.label).sort()).toEqual(["Calendar", "Email", "mail-srv-01", "mail-srv-02"]);
+    expect(inLayer(g, 3).map((n) => n.label).sort()).toEqual(["INC0101", "INC0102"]);
+    expect(g.edges.filter((e) => e.kind === "caused_by" && e.source === f.chg)).toHaveLength(2);
+    // incident reach: only what is not already shown (nothing new here)
+    expect(layer(g, 4).status).toBe("empty");
+    // INC0107 is on the same CI but not linked; INC0200 is outside the window
+    expect(inLayer(g, 5).map((n) => n.label)).toEqual(["INC0107"]);
+    expect(g.edges.find((e) => e.kind === "similar")).toMatchObject({ source: f.chg, reason: "same CI" });
+    expect(node(g, "SharePoint")?.impact).toBe("at_risk");
+  });
+
+  it("incident reach adds CIs and services not already shown", async () => {
+    const f = changeFixture();
+    const other = ci("db-01");
+    const billing = service("Billing");
+    incident({ number: "INC0103", short_description: "Billing down", cmdb_ci: other, business_service: billing, rfc: f.chg, opened_at: "2026-11-29 09:00:00" });
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(inLayer(g, 4).map((n) => n.label).sort()).toEqual(["Billing", "db-01"]);
+    expect(g.edges.find((e) => e.kind === "remediation")).toMatchObject({ reason: "raised to fix" });
+    expect(node(g, "Billing")?.impact).toBe("impacted");
+  });
+
+  it("caused incident on the same CI gets no similar edge", async () => {
+    const f = changeFixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    const similar = g.edges.filter((e) => e.kind === "similar").map((e) => e.target);
+    expect(similar).not.toContain(f.inc);
+    expect(similar).not.toContain(f.inc2);
+  });
+
+  it("change summary first line", async () => {
+    const f = changeFixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(g.summary.split("\n")[0]).toBe("CHG0030: caused 2 incidents · 2 services impacted · 1 similar incident · 1 service at risk");
+    expect(g.summary).toBe(summarize(g));
+  });
+
+  it("summary singular", async () => {
+    const f = fixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(g.summary.split("\n")[0]).toMatch(/^CHG0030: caused 1 incident · /);
   });
 });

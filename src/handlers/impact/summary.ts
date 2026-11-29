@@ -18,21 +18,32 @@ export function summarize(g: ImpactGraph): string {
   const risky = withImpact("at_risk");
   const causes = edges("caused_by");
 
+  const isChange = byId.get(g.root)?.type === "change";
   const head = [
-    ...(causes.length ? [`caused by ${causes.map((e) => label(e.target)).join(", ")}`] : []),
-    `${plural(impacted.length + overflow(2), "service", "services")} impacted`,
+    isChange
+      ? `caused ${plural(causes.length, "incident", "incidents")}`
+      : causes.length
+        ? `caused by ${causes.map((e) => label(e.target)).join(", ")}`
+        : "",
+    `${plural(impacted.length + overflow(2) + (isChange ? overflow(4) : 0), "service", "services")} impacted`,
     plural(similar.length + overflow(5), "similar incident", "similar incidents"),
     `${plural(risky.length + overflow(6), "service", "services")} at risk`,
-  ];
+  ].filter(Boolean);
   const lines = [`${label(g.root)}: ${head.join(" · ")}`];
   const add = (title: string, parts: string[], tail = "") => {
     if (parts.length) lines.push(`${title}: ${parts.join(", ")}${tail}`);
   };
 
   add("Impacted services", impacted.map((n) => n.label), more(2));
-  add("Caused by", causes.map((e) => task(byId.get(e.target), e.target)));
-  add("Problem", edges("problem").map((e) => task(byId.get(e.target), e.target)));
-  add("Raised to fix", edges("remediation").map((e) => task(byId.get(e.target), e.target)));
+  if (isChange) {
+    add("Caused incidents", causes.map((e) => task(byId.get(e.target), e.target)), more(3));
+    add("Raised to fix", edges("remediation").map((e) => task(byId.get(e.target), e.target)));
+    add("Problems", g.edges.filter((e) => e.kind === "problem").map((e) => `${label(e.target)} (${label(e.source)})`));
+  } else {
+    add("Caused by", causes.map((e) => task(byId.get(e.target), e.target)));
+    add("Problem", edges("problem").map((e) => task(byId.get(e.target), e.target)));
+    add("Raised to fix", edges("remediation").map((e) => task(byId.get(e.target), e.target)));
+  }
 
   const touches: string[] = [];
   const exposedIds = new Set(withImpact("exposed").map((n) => n.id));
@@ -46,7 +57,7 @@ export function summarize(g: ImpactGraph): string {
     if (svcs.length) for (const e of svcs) touches.push(`${n.label} → ${label(e.target)} (exposed)`);
     else touches.push(n.label);
   }
-  add("Change also touches", touches, more(4));
+  if (!isChange) add("Change also touches", touches, more(4));
 
   add("Similar incidents", edges("similar").map((e) => `${label(e.target)} (${e.reason})`), more(5));
   add(
