@@ -55,6 +55,8 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
+    "cytoscape": "^3.35.0",
+    "cytoscape-fcose": "^2.2.0",
     "tsx": "^4.19.2",
     "typescript": "^5.5.4",
     "vite": "^8.3.6",
