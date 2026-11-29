@@ -18,7 +18,7 @@ export const MATCH_WEIGHT = { same_ci: 3, same_service: 2, similar_text: 1 } as 
 
 export function keywords(text: string): Set<string> {
   const out = new Set<string>();
-  for (const w of text.toLowerCase().split(/[^a-z0-9]+/)) {
+  for (const w of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
     if (w.length >= 3 && !STOP_WORDS.has(w)) out.add(w);
   }
   return out;

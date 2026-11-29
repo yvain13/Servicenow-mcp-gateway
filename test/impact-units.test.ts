@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { GraphBuilder } from "../src/handlers/impact/graph.js";
 import { COLUMNS, toFields } from "../src/handlers/impact/columns.js";
+import { criticalityWeight, riskScore, textMatches } from "../src/handlers/impact/similar.js";
 import type { GraphNode } from "../src/handlers/impact/types.js";
 
 const svc = (id: string, layer: number): GraphNode => ({ id, type: "service", label: id, layer, fields: {} });
@@ -60,12 +61,22 @@ describe("toFields", () => {
   });
 });
 
-import { criticalityWeight, riskScore, textMatches } from "../src/handlers/impact/similar.js";
-
 describe("similar-incident matching and risk score", () => {
   it("matches texts sharing at least two keywords", () => {
     expect(textMatches("Email server down in London", "London email outage")).toBe(true);
     expect(textMatches("Email server down in London", "Printer jam")).toBe(false);
+  });
+
+  it("handles non-ASCII letters", () => {
+    expect(textMatches("Störung Mailserver Berlin", "Mailserver Berlin langsam")).toBe(true);
+  });
+
+  it("handles non-Latin text", () => {
+    expect(textMatches("сервер почта недоступен", "почта сервер медленно")).toBe(true);
+  });
+
+  it("does not match on exactly one shared keyword", () => {
+    expect(textMatches("Email server down", "Email printer jam")).toBe(false);
   });
 
   it("weights criticality and scores risk", () => {
