@@ -9,10 +9,37 @@ const TOKENS = [
 ] as const;
 export type Palette = Record<(typeof TOKENS)[number], string>;
 
+// Hosts may pass colours as light-dark(), oklch(), color-mix() etc. Cytoscape only parses
+// hex/rgb/hsl and silently falls back to black, so let the browser resolve each token on a probe
+// element (which applies var() and light-dark()), then flatten it to rgba() through a canvas.
+let ctx2d: CanvasRenderingContext2D | null | undefined;
+function toRgb(css: string): string | null {
+  ctx2d ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!ctx2d) return null;
+  ctx2d.clearRect(0, 0, 1, 1);
+  ctx2d.fillStyle = "#010203"; // sentinel: an unparseable value leaves fillStyle unchanged
+  ctx2d.fillStyle = css;
+  if (ctx2d.fillStyle === "#010203" && css.replace(/\s/g, "") !== "#010203") return null;
+  ctx2d.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = ctx2d.getImageData(0, 0, 1, 1).data;
+  return a === 255 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${((a ?? 0) / 255).toFixed(3)})`;
+}
+
 export function readPalette(from: Element = document.documentElement): Palette {
-  const cs = getComputedStyle(from);
+  const probe = document.createElement("span");
+  probe.style.display = "none";
+  from.appendChild(probe);
   const out = {} as Palette;
-  for (const t of TOKENS) out[t] = cs.getPropertyValue(`--${t}`).trim() || "#888888";
+  try {
+    for (const t of TOKENS) {
+      probe.style.color = "";
+      probe.style.color = `var(--${t}, #888888)`;
+      const resolved = getComputedStyle(probe).color;
+      out[t] = toRgb(resolved) ?? "#888888";
+    }
+  } finally {
+    probe.remove();
+  }
   return out;
 }
 

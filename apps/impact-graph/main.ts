@@ -57,7 +57,7 @@ function render(g: ImpactGraph): void {
     container: canvas,
     style: stylesheet(readPalette()),
     minZoom: 0.25,
-    maxZoom: 3,
+    maxZoom: 1.5, // small graphs stay readable instead of fitting to giant nodes
     boxSelectionEnabled: false,
   });
   wireInteraction(cy, panel);
