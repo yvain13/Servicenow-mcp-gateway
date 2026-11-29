@@ -95,7 +95,7 @@ Waves (each wave is a layer in the output, in this order):
 1. **Root:** the change.
 2. **What it touches:** `change_request.cmdb_ci` plus `task_ci` CIs, and their services (1 hop) → impacted services.
 3. **What it caused:** incidents where `caused_by = change` (edge `caused_by`), plus incidents where `rfc = change` (edge `remediation`, "change raised to fix"), and the problems of those incidents.
-4. **Incident reach:** the CIs and services of those incidents not already shown.
+4. **Downstream:** the CIs and services of those incidents not already shown, plus a dependency walk (added after the PDI test, 29 Nov 2026): CIs and services that depend on the change's CIs (`cmdb_ci` and `task_ci`), up to **2 hops** up `cmdb_rel_ci` / `svc_ci_assoc`, and their **active** incidents opened inside the `days` window. These are "via dependency", never "caused": score 2 at one hop, 1 at two, with the reason ("depends on SAP ORA01 via 2 hops"). The path CIs are drawn with `depends_on` edges; dependent services with such incidents are exposed. Records the change touches directly (its CIs and their 1-hop services) stay in Similar incidents. The headline adds "N incidents via dependency" when there are any.
 5. **Similar incidents:** open or recent incidents on the change's CIs or services that are not linked to it (possible unrecorded impact), edge `same_ci` / `same_service`.
 6. **At risk:** per Definitions, starting from the impacted set.
 

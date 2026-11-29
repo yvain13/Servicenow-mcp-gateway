@@ -29,6 +29,7 @@ export function summarize(g: ImpactGraph): string {
         : "",
     `${plural(impactedTotal, "service", "services")} impacted`,
     plural(similar.length + overflow(5), "similar incident", "similar incidents"),
+    isChange && g.counts?.downstream ? plural(g.counts.downstream, "incident via dependency", "incidents via dependency") : "",
     `${plural(risky.length + overflow(6), "service", "services")} at risk`,
   ].filter(Boolean);
   const lines = [`${label(g.root)}: ${head.join(" · ")}`];
@@ -40,6 +41,14 @@ export function summarize(g: ImpactGraph): string {
   if (isChange) {
     add("Caused incidents", causes.map((e) => task(byId.get(e.target), e.target)), causedTotal > causes.length ? `, +${causedTotal - causes.length} more` : "");
     add("Raised to fix", edges("remediation").map((e) => task(byId.get(e.target), e.target)));
+    const viaDep = g.nodes
+      .filter((n) => n.layer === 4 && n.type === "incident")
+      .flatMap((n) => {
+        const e = g.edges.find((x) => x.source === n.id && (x.kind === "affects_ci" || x.kind === "in_service"));
+        return e ? [`${n.label} on ${label(e.target)} (${e.reason}, score ${n.score ?? 0})`] : [];
+      });
+    const dTotal = g.counts?.downstream ?? viaDep.length;
+    add("Via dependency", viaDep, dTotal > viaDep.length ? `, +${dTotal - viaDep.length} more` : "");
     add("Problems", g.edges.filter((e) => e.kind === "problem").map((e) => `${label(e.target)} (${label(e.source)})`));
   } else {
     add("Caused by", causes.map((e) => task(byId.get(e.target), e.target)));

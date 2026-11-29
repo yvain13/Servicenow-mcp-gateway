@@ -324,7 +324,7 @@ describe("changeGraph", () => {
     const f = changeFixture();
     const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
     expect(g.layers.map((l) => l.name)).toEqual([
-      "Change", "What it touches", "What it caused", "Incident reach", "Similar incidents", "At risk",
+      "Change", "What it touches", "What it caused", "Downstream", "Similar incidents", "At risk",
     ]);
     expect(inLayer(g, 1).map((n) => n.label)).toEqual(["CHG0030"]);
     expect(inLayer(g, 2).map((n) => n.label).sort()).toEqual(["Calendar", "Email", "mail-srv-01", "mail-srv-02"]);
@@ -368,6 +368,75 @@ describe("changeGraph", () => {
     const f = fixture();
     const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
     expect(g.summary.split("\n")[0]).toMatch(/^CHG0030: caused 1 incident · /);
+  });
+});
+
+describe("changeGraph dependency reach", () => {
+  const chgRoot = (id: string) => sn.get("change_request", id, { fields: [...COLUMNS.change, "sys_id", "cmdb_ci"], displayValue: "all" });
+  // db-01 is the change CI; app-01 depends on it, web-01 depends on app-01 (2 hops).
+  const depFixture = () => {
+    const db = ci("db-01");
+    const app = ci("app-01");
+    const web = ci("web-01");
+    const unrelated = ci("other-01");
+    rel(db, app);
+    rel(app, web);
+    const chg = fake.insert("change_request", { number: "CHG0500", short_description: "Patch db", cmdb_ci: db })["sys_id"];
+    const onDb = incident({ number: "INC0501", short_description: "db slow", cmdb_ci: db, active: "true", opened_at: "2026-11-28 10:00:00" });
+    const onApp = incident({ number: "INC0502", short_description: "app errors", cmdb_ci: app, active: "true", opened_at: "2026-11-28 11:00:00" });
+    const onWeb = incident({ number: "INC0503", short_description: "web 500s", cmdb_ci: web, active: "true", opened_at: "2026-11-28 12:00:00" });
+    incident({ number: "INC0504", short_description: "closed", cmdb_ci: app, active: "false", opened_at: "2026-11-28 12:00:00" });
+    incident({ number: "INC0505", short_description: "too old", cmdb_ci: app, active: "true", opened_at: "2026-09-01 12:00:00" });
+    incident({ number: "INC0506", short_description: "elsewhere", cmdb_ci: unrelated, active: "true", opened_at: "2026-11-28 12:00:00" });
+    return { db, app, web, chg, onDb, onApp, onWeb };
+  };
+
+  it("finds active incidents on CIs that depend on the change's CI, up to 2 hops", async () => {
+    const f = depFixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(inLayer(g, 4).map((n) => n.label).sort()).toEqual(["INC0502", "INC0503", "app-01", "web-01"]);
+    expect(node(g, "INC0502")?.score).toBe(2);
+    expect(node(g, "INC0503")?.score).toBe(1);
+    expect(g.edges).toContainEqual({ source: f.db, target: f.app, kind: "depends_on", reason: "depends on db-01" });
+    expect(g.edges).toContainEqual({ source: f.app, target: f.web, kind: "depends_on", reason: "depends on app-01" });
+    expect(g.edges).toContainEqual({ source: f.onApp, target: f.app, kind: "affects_ci", reason: "depends on db-01" });
+    // same-CI incident stays a similar incident; nothing is claimed as caused
+    expect(inLayer(g, 5).map((n) => n.label)).toEqual(["INC0501"]);
+    expect(g.edges.some((e) => e.kind === "caused_by")).toBe(false);
+  });
+
+  it("summarises dependency incidents without calling them caused", async () => {
+    const f = depFixture();
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    const head = g.summary.split("\n")[0];
+    expect(head).toMatch(/^CHG0500: caused 0 incidents · .* · 2 incidents via dependency · /);
+    expect(g.summary).toContain("Via dependency: INC0502 on app-01 (depends on db-01, score 2), INC0503 on web-01 (depends on app-01 via 2 hops, score 1)");
+  });
+
+  it("affected CIs from task_ci seed the walk too", async () => {
+    const f = depFixture();
+    const cache = ci("cache-01");
+    const api = ci("api-01");
+    rel(cache, api);
+    fake.insert("task_ci", { task: f.chg, ci_item: cache });
+    incident({ number: "INC0507", short_description: "api timeouts", cmdb_ci: api, active: "true", opened_at: "2026-11-28 12:00:00" });
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(node(g, "INC0507")).toMatchObject({ layer: 4, score: 2 });
+  });
+
+  it("dependent services with incidents are exposed", async () => {
+    const f = depFixture();
+    const svc = service("Ordering");
+    rel(f.app, svc);
+    const app2 = ci("app-02");
+    rel(f.db, app2);
+    const svc2 = service("Billing");
+    rel(app2, svc2);
+    incident({ number: "INC0508", short_description: "ordering down", business_service: svc2, active: "true", opened_at: "2026-11-28 12:00:00" });
+    const g = await changeGraph(sn, await chgRoot(f.chg), OPTS);
+    expect(node(g, "Billing")).toMatchObject({ layer: 4, impact: "exposed" });
+    expect(node(g, "app-02")).toMatchObject({ layer: 4 });
+    expect(node(g, "INC0508")).toMatchObject({ layer: 4, score: 1 });
   });
 });
 

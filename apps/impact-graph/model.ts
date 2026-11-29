@@ -66,6 +66,7 @@ const EMPTY_NOTES: Record<string, string> = {
   "What it touches": "no CIs recorded on the change",
   "What it caused": "no incidents caused",
   "Incident reach": "no further services reached",
+  Downstream: "nothing depends on what it touches",
   "Similar incidents": "no similar incidents",
   "At risk": "no services at risk",
 };

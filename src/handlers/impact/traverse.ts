@@ -386,6 +386,79 @@ async function incidentReach(
   }
 }
 
+// Wave 4 (change): CIs and services that depend on the change's CIs (up to 2 hops up
+// cmdb_rel_ci) and their active incidents in the window. Never treated as caused: each incident
+// is "via dependency", scored 2 at one hop and 1 at two. Records the change already touches
+// directly (its CIs and their 1-hop services) are left to the similar-incidents wave.
+export const DEPENDENCY_HOPS = 2;
+async function dependencyReach(
+  ctx: Ctx,
+  start: string[],
+  touched: Set<string>,
+  since: string,
+  exclude: Set<string>,
+  layer: number,
+  shown: Set<string>,
+): Promise<number> {
+  if (!start.length) return 0;
+  const up = await walkUp(ctx.sn, start, DEPENDENCY_HOPS);
+  const reached = [...up.keys()].filter((id) => !touched.has(id));
+  if (!reached.length) return 0;
+  const found = await fetchCmdb(ctx.sn, [...new Set([...reached, ...[...up.values()].flatMap((h) => h.via)])]);
+  for (const [id, e] of found) if (!ctx.labels.has(id)) ctx.labels.set(id, labelOf(e.row, e.type));
+  for (const id of start) if (!ctx.labels.has(id)) ctx.labels.set(id, id);
+  const services = reached.filter((id) => found.get(id)?.type === "service");
+
+  const opts = { fields: [...COLUMNS.incident, "sys_id", "cmdb_ci", "business_service"], limit: 200, displayValue: "all" as const };
+  const tail = `^active=true^opened_at>=${since}^ORDERBYDESCopened_at`;
+  const hits = new Map<string, { row: Row; on: string; field: "cmdb_ci" | "business_service" }>();
+  for (const [field, ids] of [["cmdb_ci", reached], ["business_service", services]] as const) {
+    if (!ids.length) continue;
+    for (const row of await ctx.sn.list("incident", `${field}IN${ids.join(",")}${tail}`, opts)) {
+      const id = val(row, "sys_id");
+      if (exclude.has(id) || ctx.g.has(id)) continue;
+      const on = val(row, field);
+      const prev = hits.get(id);
+      if (!prev || up.get(on)!.depth < up.get(prev.on)!.depth) hits.set(id, { row, on, field });
+    }
+  }
+  const ranked = [...hits.entries()]
+    .map(([id, h]) => ({ id, ...h, hop: up.get(h.on)!.depth }))
+    .sort((a, b) => a.hop - b.hop || val(b.row, "opened_at").localeCompare(val(a.row, "opened_at")));
+
+  const reasonFor = (target: string) => {
+    const hit = up.get(target)!;
+    const path = [hit.from, ...hit.via];
+    const dep = ctx.labels.get(path[path.length - 1]!) ?? path[path.length - 1]!;
+    return `depends on ${dep}${hit.depth > 1 ? ` via ${hit.depth} hops` : ""}`;
+  };
+  // Shows the chain change CI -> ... -> `id`, one depends_on edge per hop.
+  const showPath = (id: string) => {
+    const hit = up.get(id)!;
+    const chain = [hit.from, ...hit.via, id];
+    for (let i = 1; i < chain.length; i++) {
+      const cur = chain[i]!;
+      if (!ctx.g.has(cur)) {
+        const entry = found.get(cur);
+        if (!entry) return;
+        const isService = entry.type === "service" && !ctx.impacted.has(cur);
+        if (isService) ctx.exposed.add(cur);
+        if (!cmdbNode(ctx, cur, entry, layer, isService ? "exposed" : undefined)) return;
+      }
+      const prev = chain[i - 1]!;
+      ctx.g.addEdge({ source: prev, target: cur, kind: "depends_on", reason: `depends on ${ctx.labels.get(prev) ?? prev}` });
+    }
+  };
+  for (const { id, row, on, field, hop } of ranked) {
+    showPath(on);
+    if (!ctx.g.has(on)) continue;
+    if (!taskNode(ctx, "incident", row, layer, { score: Math.max(1, MATCH_WEIGHT.same_ci - hop) })) continue;
+    shown.add(id);
+    ctx.g.addEdge({ source: id, target: on, kind: field === "cmdb_ci" ? "affects_ci" : "in_service", reason: reasonFor(on) });
+  }
+  return hits.size;
+}
+
 export async function changeGraph(
   sn: SNClient,
   change: Row,
@@ -397,7 +470,7 @@ export async function changeGraph(
     "Change",
     "What it touches",
     "What it caused",
-    "Incident reach",
+    "Downstream",
     "Similar incidents",
     "At risk",
   ];
@@ -412,7 +485,21 @@ export async function changeGraph(
   await wave(ctx, 3, async () => {
     ({ rows: incidents, causedCount } = await caused(ctx, rootId, 3));
   });
-  await wave(ctx, 4, () => incidentReach(ctx, incidents, 4));
+  const since = sinceString(opts.now ?? new Date(), opts.days);
+  let downstream = 0;
+  const downstreamIds = new Set<string>();
+  await wave(ctx, 4, async () => {
+    await incidentReach(ctx, incidents, 4);
+    downstream = await dependencyReach(
+      ctx,
+      touchedCis,
+      new Set([...touchedCis, ...touchedServices]),
+      since,
+      new Set(incidents.map((r) => val(r, "sys_id"))),
+      4,
+      downstreamIds,
+    );
+  });
   await wave(ctx, 5, () =>
     similarIncidents(
       ctx,
@@ -422,8 +509,8 @@ export async function changeGraph(
         serviceIds: touchedServices,
         category: "",
         text: "",
-        since: sinceString(opts.now ?? new Date(), opts.days),
-        exclude: new Set(incidents.map((r) => val(r, "sys_id"))),
+        since,
+        exclude: new Set([...incidents.map((r) => val(r, "sys_id")), ...downstreamIds]),
       },
       5,
     ),
@@ -432,6 +519,6 @@ export async function changeGraph(
     atRisk(ctx, [...new Set([...ctx.impacted, ...ctx.exposed, ...ctx.cis])], 6),
   );
 
-  const draft = { ...ctx.g.build(""), counts: { caused: causedCount, impacted: ctx.impacted.size } };
+  const draft = { ...ctx.g.build(""), counts: { caused: causedCount, impacted: ctx.impacted.size, downstream } };
   return { ...draft, summary: summarize(draft) };
 }
