@@ -169,6 +169,74 @@ describe("incidentGraph", () => {
     expect(layer(g, 6).status).toBe("empty");
   });
 
+  it("at-risk edge starts at the immediate dependency (2 hops)", async () => {
+    const f = fixture();
+    const hr = service("HR Portal");
+    rel(f.sharepoint, hr);
+    const g = await incidentGraph(sn, await root(f.inc), OPTS);
+    expect(node(g, "HR Portal")).toMatchObject({ layer: 6, impact: "at_risk" });
+    expect(g.edges).toContainEqual({ source: f.sharepoint, target: hr, kind: "depends_on", reason: "depends on SharePoint" });
+    expect(g.edges).toContainEqual({ source: f.email, target: f.sharepoint, kind: "depends_on", reason: "depends on Email" });
+  });
+
+  it("at-risk edge notes skipped hops when the intermediates are not shown (3 hops)", async () => {
+    const f = fixture();
+    const a = ci("app-01");
+    const b = ci("app-02");
+    const svc = service("Payroll");
+    rel(f.srv1, a);
+    rel(a, b);
+    rel(b, svc);
+    const g = await incidentGraph(sn, await root(f.inc), OPTS);
+    expect(node(g, "Payroll")).toMatchObject({ layer: 6, impact: "at_risk" });
+    expect(g.edges).toContainEqual({ source: f.srv1, target: svc, kind: "depends_on", reason: "depends on app-02 (via 2 hops)" });
+  });
+
+  it("similar-incident queries are ordered newest first", async () => {
+    const f = fixture();
+    await incidentGraph(sn, await root(f.inc), OPTS);
+    const qs = fake.calls.filter((c) => c.path.endsWith("/incident") && String(c.query["sysparm_query"]).includes("opened_at>=")).map((c) => String(c.query["sysparm_query"]));
+    expect(qs).toHaveLength(3);
+    for (const q of qs) expect(q).toContain("^ORDERBYDESCopened_at");
+  });
+
+  it("only Non-Operational and Repair statuses are down", async () => {
+    const f = fixture();
+    const ready = service("Ready Svc", { operational_status: "6", operational_status__display: "Ready" });
+    const repair = service("Repair Svc", { operational_status: "3", operational_status__display: "Repair in progress" });
+    fake.insert("svc_ci_assoc", { ci_id: f.srv1, service_id: ready });
+    fake.insert("svc_ci_assoc", { ci_id: f.srv1, service_id: repair });
+    const g = await incidentGraph(sn, await root(f.inc), OPTS);
+    expect(node(g, "Ready Svc")?.down).toBe(false);
+    expect(node(g, "Repair Svc")?.down).toBe(true);
+    expect(node(g, "Calendar")?.down).toBe(true);
+  });
+
+  it("a 403 on the causing change is restricted, later refs are still read, wave 4 survives", async () => {
+    const f = fixture();
+    const prob = fake.insert("problem", { number: "PRB1", short_description: "p" })["sys_id"];
+    fake.find("incident", f.inc)!["problem_id"] = prob;
+    const forbid = Object.create(sn);
+    forbid.get = (table: string, id: string, ...rest: any[]) =>
+      table === "problem" ? Promise.reject(new SNError(403, null, "forbidden")) : (sn.get as any)(table, id, ...rest);
+    const g = await incidentGraph(forbid, await root(f.inc), OPTS);
+    expect(layer(g, 3)).toMatchObject({ status: "restricted", note: "problem_id is set but you can't read that record" });
+    expect(node(g, "CHG0030")).toBeDefined();
+    expect(node(g, "Calendar")).toMatchObject({ layer: 4, impact: "exposed" });
+  });
+
+  it("a wave-3 failure after the causing change is fetched still lets wave 4 run", async () => {
+    const f = fixture();
+    const prob = fake.insert("problem", { number: "PRB1", short_description: "p" })["sys_id"];
+    fake.find("incident", f.inc)!["problem_id"] = prob;
+    const failing = Object.create(sn);
+    failing.get = (table: string, id: string, ...rest: any[]) =>
+      table === "problem" ? Promise.reject(new SNError(500, null, "boom")) : (sn.get as any)(table, id, ...rest);
+    const g = await incidentGraph(failing, await root(f.inc), OPTS);
+    expect(layer(g, 3).status).toBe("error");
+    expect(node(g, "Calendar")).toMatchObject({ layer: 4, impact: "exposed" });
+  });
+
   it("sparse incident", async () => {
     const id = incident({ number: "INC0101", short_description: "Something", opened_at: "2026-11-29 10:00:00" });
     const g = await incidentGraph(sn, await root(id), OPTS);

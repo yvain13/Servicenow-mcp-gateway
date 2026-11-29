@@ -58,7 +58,6 @@ function render(g: ImpactGraph): void {
     style: stylesheet(readPalette()),
     minZoom: 0.25,
     maxZoom: 3,
-    wheelSensitivity: 0.3,
     boxSelectionEnabled: false,
   });
   wireInteraction(cy, panel);
@@ -71,7 +70,7 @@ function renderHeader(g: ImpactGraph): HTMLElement {
   const head = colon > 0 ? text.slice(0, colon) : text;
   const parts = colon > 0 ? text.slice(colon + 2).split(" · ") : [];
   const h = el("h1", { class: "ig-head", title: text }, el("span", { class: "ig-root mono" }, head));
-  parts.forEach((p, i) => h.append(el("span", { class: `ig-stat${/^0 /.test(p) ? " zero" : ""}`, style: `--i:${i}` }, p)));
+  parts.forEach((p, i) => h.append(el("span", { class: `ig-stat${/(^|\s)0(\s|$)/.test(p) ? " zero" : ""}`, style: `--i:${i}` }, p)));
   return h;
 }
 

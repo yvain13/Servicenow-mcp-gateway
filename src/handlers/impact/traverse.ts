@@ -23,10 +23,12 @@ export interface Ctx {
   impacted: Set<string>;
   exposed: Set<string>;
   cis: Set<string>;
+  root: string;
+  causing?: Row; // causing change, set as soon as it is fetched so later waves survive a wave-3 failure
 }
 
 export function newCtx(sn: SNClient, rootId: string): Ctx {
-  return { sn, g: new GraphBuilder(rootId), labels: new Map(), impacted: new Set(), exposed: new Set(), cis: new Set() };
+  return { sn, g: new GraphBuilder(rootId), labels: new Map(), impacted: new Set(), exposed: new Set(), cis: new Set(), root: rootId };
 }
 
 const restrictedNote = (field: string) => `${field} is set but you can't read that record`;
@@ -83,7 +85,7 @@ export function cmdbNode(ctx: Ctx, id: string, entry: CmdbEntry, layer: number, 
   if (concept === "service") {
     if (impact) node.impact = impact;
     const status = val(entry.row, "operational_status");
-    node.down = status !== "" && status !== "1" && disp(entry.row, "operational_status") !== "Operational";
+    node.down = status === "2" || status === "3"; // Non-Operational / Repair in progress
   } else {
     ctx.cis.add(id);
   }
@@ -146,12 +148,18 @@ async function cause(ctx: Ctx, incident: Row, layer: number): Promise<Row | null
   for (const ref of refs) {
     const id = val(incident, ref.field);
     if (!id) continue;
-    const row = await ctx.sn.get(TABLE[ref.concept], id, { fields: ref.fields, displayValue: "all" });
+    let row: Row | null;
+    try {
+      row = await ctx.sn.get(TABLE[ref.concept], id, { fields: ref.fields, displayValue: "all" });
+    } catch (err) {
+      if (!(err instanceof SNError && err.status === 403)) throw err;
+      row = null;
+    }
     if (!row) {
       restrict(ctx, layer, ref.field, notes);
       continue;
     }
-    if (ref.kind === "caused_by") causing = row;
+    if (ref.kind === "caused_by") ctx.causing = causing = row;
     taskNode(ctx, ref.concept, row, layer);
     ctx.g.addEdge({ source: root, target: id, kind: ref.kind, ...(ref.kind === "remediation" ? { reason: "raised to fix" } : {}) });
   }
@@ -190,7 +198,7 @@ export interface SimilarInput {
 
 // Other recent incidents sharing the CI, a service, or the category plus similar wording.
 export async function similarIncidents(ctx: Ctx, input: SimilarInput, layer: number): Promise<void> {
-  const tail = `^sys_id!=${input.rootId}^opened_at>=${input.since}`;
+  const tail = `^sys_id!=${input.rootId}^opened_at>=${input.since}^ORDERBYDESCopened_at`;
   const opts = { fields: [...COLUMNS.incident, "sys_id", "category"], limit: 50, displayValue: "all" as const };
   const queries: string[] = [];
   if (input.ciIds.length) queries.push(`cmdb_ciIN${input.ciIds.join(",")}`);
@@ -233,7 +241,7 @@ export async function atRisk(ctx: Ctx, seeds: string[], layer: number): Promise<
   const up = await walkUp(ctx.sn, seeds, 3);
   const known = new Set([...ctx.impacted, ...ctx.exposed]);
   const ids = [...up.keys()].filter((id) => !known.has(id) && !ctx.g.has(id));
-  const labelIds = [...up.values()].map((h) => h.via[0] ?? h.from).filter((id) => !ctx.labels.has(id));
+  const labelIds = [...up.values()].map((h) => h.via.at(-1) ?? h.from).filter((id) => !ctx.labels.has(id));
   const found = await fetchCmdb(ctx.sn, [...new Set([...ids, ...labelIds])]);
   for (const [id, e] of found) ctx.labels.set(id, labelOf(e.row, e.type));
   let candidates = ids.filter((id) => found.get(id)?.type === "service");
@@ -253,10 +261,19 @@ export async function atRisk(ctx: Ctx, seeds: string[], layer: number): Promise<
       return { id, entry, hit, score: riskScore(hit.paths, val(entry.row, "busines_criticality")) };
     })
     .sort((a, b) => b.score - a.score || labelOf(a.entry.row, "service").localeCompare(labelOf(b.entry.row, "service")));
-  for (const { id, entry, hit, score } of ranked) {
-    if (!cmdbNode(ctx, id, entry, layer, "at_risk", score)) continue;
-    const via = ctx.labels.get(hit.via[0] ?? hit.from) ?? hit.via[0] ?? hit.from;
-    ctx.g.addEdge({ source: hit.from, target: id, kind: "depends_on", reason: `depends on ${via}` });
+  const added = ranked.filter(({ id, entry, score }) => cmdbNode(ctx, id, entry, layer, "at_risk", score));
+  for (const { id, hit } of added) { // edges after all nodes so a shown intermediate service is always found
+    const path = [hit.from, ...hit.via]; // origin -> ... -> immediate dependency of this service
+    let shown = path.length - 1;
+    while (shown >= 0 && !ctx.g.has(path[shown]!)) shown--;
+    const skipped = shown < 0 ? 0 : path.length - 1 - shown;
+    const label = ctx.labels.get(path[path.length - 1]!) ?? path[path.length - 1]!;
+    ctx.g.addEdge({
+      source: shown < 0 ? ctx.root : path[shown]!,
+      target: id,
+      kind: "depends_on",
+      reason: `depends on ${label}${skipped ? ` (via ${skipped} hop${skipped === 1 ? "" : "s"})` : ""}`,
+    });
   }
 }
 
@@ -268,12 +285,11 @@ export async function incidentGraph(sn: SNClient, incident: Row, opts: TraverseO
   taskNode(ctx, "incident", incident, 1);
 
   await wave(ctx, 2, () => whereItHurts(ctx, incident, 2));
-  let causing: Row | null = null;
   await wave(ctx, 3, async () => {
-    causing = await cause(ctx, incident, 3);
+    await cause(ctx, incident, 3);
   });
   await wave(ctx, 4, async () => {
-    if (causing) await changeReach(ctx, causing, 4, "exposed");
+    if (ctx.causing) await changeReach(ctx, ctx.causing, 4, "exposed");
   });
   await wave(ctx, 5, () =>
     similarIncidents(

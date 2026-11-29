@@ -16,7 +16,7 @@ export async function relTypeIds(sn: SNClient): Promise<string[]> {
   if (hit) return hit;
   const rows = await sn.list("cmdb_rel_type", `nameIN${REL_TYPE_NAMES.join(",")}`, { fields: ["sys_id", "name"], limit: 100 });
   const ids = rows.map((r) => val(r, "sys_id")).filter(Boolean);
-  relTypeCache.set(sn.instanceUrl, ids);
+  if (ids.length) relTypeCache.set(sn.instanceUrl, ids);
   return ids;
 }
 

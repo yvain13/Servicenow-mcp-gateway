@@ -97,4 +97,11 @@ describe("impact cmdb helpers", () => {
     await relTypeIds(sn);
     expect(fake.calls.filter((c) => c.path.includes("cmdb_rel_type")).length).toBe(n);
   });
+
+  it("relTypeIds does not cache an empty result", async () => {
+    fake.tables["cmdb_rel_type"] = [];
+    expect(await relTypeIds(sn)).toEqual([]);
+    fake.insert("cmdb_rel_type", { name: "Depends on::Used by" });
+    expect(await relTypeIds(sn)).toHaveLength(1);
+  });
 });
