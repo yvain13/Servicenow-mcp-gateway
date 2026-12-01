@@ -177,7 +177,7 @@
     <div class="flow">
       <div><i>1 · run</i><b>npx</b><span>Start the gateway with one command.</span></div>
       <div><i>2 · connect</i><b>Your instance</b><span>Instance URL plus a service account, or OAuth.</span></div>
-      <div><i>3 · shape</i><b>Servers &amp; tools</b><span>Use the 8 bundled servers or add your own.</span></div>
+      <div><i>3 · shape</i><b>Servers &amp; tools</b><span>Use the 10 bundled servers or add your own.</span></div>
       <div><i>4 · use</i><b>Claude</b><span>Paste the config. Ask Claude to work in ServiceNow.</span></div>
     </div>
 
@@ -228,7 +228,29 @@
     </section>
 
     <section class="shot" data-shot>
-      <div class="shot-head"><span class="n">03</span><h2>Connect a client</h2></div>
+      <div class="shot-head"><span class="n">03</span><h2>Impact graph</h2></div>
+      <p class="intro">Ask "What's the impact of INC0010101?" or of a change. Claude draws the story as a live graph from incidents, changes, problems and the CMDB. Read-only, no database.</p>
+      <div class="shot-grid">
+        <div class="frame">
+          <img src="img/impact-graph.png" width="2200" height="1200" alt="Impact graph for an incident: the causing change, impacted Email service, similar incidents and services at risk">
+          <button class="pin" style="left:64%;top:4%" data-n="1">1</button>
+          <button class="pin" style="left:37%;top:55%" data-n="2">2</button>
+          <button class="pin" style="left:29%;top:53%" data-n="3">3</button>
+          <button class="pin" style="left:62%;top:62%" data-n="4">4</button>
+          <button class="pin" style="left:24%;top:21%" data-n="5">5</button>
+        </div>
+        <ol class="notes">
+          <li data-n="1"><span class="k">1</span><div><b>The answer first</b>Cause, impacted services, similar incidents and services at risk in one line. Click a layer to show or hide it.</div></li>
+          <li data-n="2"><span class="k">2</span><div><b>Cause</b>Only an explicit <code>caused_by</code> counts. A shared CI is never claimed as cause.</div></li>
+          <li data-n="3"><span class="k">3</span><div><b>Where it hurts</b>The CI, the business service and services one hop away. A "down" badge when the service is non-operational.</div></li>
+          <li data-n="4"><span class="k">4</span><div><b>Similar incidents</b>Recent incidents on the same CI or service, or with similar wording. For a change, incidents on CIs that depend on it show as "via dependency".</div></li>
+          <li data-n="5"><span class="k">5</span><div><b>At risk</b>Services that depend on what is hurting and have no incident yet, scored by paths and criticality. Click any node to open the record.</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="shot" data-shot>
+      <div class="shot-head"><span class="n">04</span><h2>Connect a client</h2></div>
       <p class="intro">Every server gives you copy-paste config for Claude Desktop and Claude Code. Any other MCP client just needs the URL.</p>
       <div class="shot-grid">
         <div class="frame">
